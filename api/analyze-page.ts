@@ -1,4 +1,4 @@
-import { analyzeComicPage } from '../server/vision.ts';
+import { analyzeComicPage } from '../server/vision.js';
 
 export async function POST(request: Request) {
   try {

@@ -1,4 +1,4 @@
-import type { EmotionType, VoiceArchetype, VoiceOption } from '../src/types.ts';
+import type { EmotionType, VoiceArchetype, VoiceOption } from '../src/types.js';
 
 export const VERIFIED_VOICES: VoiceOption[] = [
   {

@@ -1,6 +1,6 @@
 import { MsEdgeTTS, OUTPUT_FORMAT } from 'msedge-tts';
-import { VERIFIED_VOICES, computeProsody } from '../server/voices.ts';
-import type { EmotionType } from '../src/types.ts';
+import { VERIFIED_VOICES, computeProsody } from '../server/voices.js';
+import type { EmotionType } from '../src/types.js';
 
 async function synthesizeEdgeTts(
   text: string,

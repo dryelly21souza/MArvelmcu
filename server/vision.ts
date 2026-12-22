@@ -1,5 +1,5 @@
 import { GoogleGenAI, Type } from '@google/genai';
-import type { AnalyzedPage, BoundingBox, ComicPanel, SpeechItem } from '../src/types.ts';
+import type { AnalyzedPage, BoundingBox, ComicPanel, SpeechItem } from '../src/types.js';
 
 export interface AnalyzePageInput {
   imageBase64: string;

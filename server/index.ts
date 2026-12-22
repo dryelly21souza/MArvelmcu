@@ -6,9 +6,9 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { MsEdgeTTS, OUTPUT_FORMAT } from 'msedge-tts';
-import { VERIFIED_VOICES, computeProsody } from './voices.ts';
-import { analyzeComicPage } from './vision.ts';
-import type { EmotionType } from '../src/types.ts';
+import { VERIFIED_VOICES, computeProsody } from './voices.js';
+import { analyzeComicPage } from './vision.js';
+import type { EmotionType } from '../src/types.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CACHE_DIR = path.join(__dirname, 'cache');

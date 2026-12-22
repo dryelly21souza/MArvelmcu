@@ -1,4 +1,4 @@
-import { VERIFIED_VOICES } from '../server/voices.ts';
+import { VERIFIED_VOICES } from '../server/voices.js';
 
 export async function GET() {
   return Response.json({
