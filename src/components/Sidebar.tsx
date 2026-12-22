@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   BookOpen,
   Users,
@@ -13,15 +13,22 @@ import {
   Loader2,
   CheckCircle2,
   AlertCircle,
+  Plus,
+  Sliders,
 } from 'lucide-react';
 import type {
   AnalyzedPage,
+  AudioFxPreset,
   CharacterVoiceConfig,
   EmotionType,
   SpeechItem,
+  TtsEngine,
+  VoiceArchetype,
   VoiceOption,
 } from '../types';
-import { audioEngine } from '../utils/audioEngine';
+import { AUDIO_FX_LABELS, resolveVoiceOption } from '../data/voiceCatalog';
+import { ARCHETYPE_LABELS } from '../utils/castManager';
+import { audioEngine, type TtsApiKeys } from '../utils/audioEngine';
 
 interface SidebarProps {
   currentPage: number;
@@ -33,14 +40,19 @@ interface SidebarProps {
   isPlaying: boolean;
   cast: Record<string, CharacterVoiceConfig>;
   voices: VoiceOption[];
+  preferredEngine: TtsEngine;
+  ttsKeys: TtsApiKeys;
   isBatchAnalyzing: boolean;
   onSelectPage: (pageNum: number) => void;
   onSelectBubble: (panelIndex: number, itemIndex: number) => void;
   onUpdateItem: (panelIndex: number, itemIndex: number, updated: SpeechItem) => void;
   onDeleteItem: (panelIndex: number, itemIndex: number) => void;
   onUpdateCast: (speaker: string, patch: Partial<CharacterVoiceConfig>) => void;
+  onAddCharacter: (speaker: string, archetype: VoiceArchetype) => void;
+  onSwitchEngine: (engine: TtsEngine) => void;
   onAnalyzePage: (pageNum: number) => void;
   onBatchAnalyze: (count: number) => void;
+  onNotify: (msg: string) => void;
 }
 
 const EMOTION_LABELS: Record<EmotionType, string> = {
@@ -73,14 +85,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
   isPlaying,
   cast,
   voices,
+  preferredEngine,
+  ttsKeys,
   isBatchAnalyzing,
   onSelectPage,
   onSelectBubble,
   onUpdateItem,
   onDeleteItem,
   onUpdateCast,
+  onAddCharacter,
+  onSwitchEngine,
   onAnalyzePage,
   onBatchAnalyze,
+  onNotify,
 }) => {
   const [tab, setTab] = useState<'script' | 'cast' | 'pages'>('script');
   const [editingKey, setEditingKey] = useState<string | null>(null);
@@ -88,7 +105,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const [draftSpeaker, setDraftSpeaker] = useState('');
   const [draftEmotion, setDraftEmotion] = useState<EmotionType>('calm');
 
+  // Add manual character state
+  const [newCharName, setNewCharName] = useState('');
+  const [newCharArchetype, setNewCharArchetype] = useState<VoiceArchetype>('hero_male');
+
   const analyzedPage = pages[currentPage];
+
+  const groupedVoices = useMemo(() => {
+    return {
+      edge: voices.filter((v) => v.engine === 'edge'),
+      gemini: voices.filter((v) => v.engine === 'gemini'),
+      elevenlabs: voices.filter((v) => v.engine === 'elevenlabs'),
+    };
+  }, [voices]);
 
   const startEdit = (panelIdx: number, itemIdx: number, item: SpeechItem) => {
     setEditingKey(`${panelIdx}-${itemIdx}`);
@@ -105,6 +134,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
       emotion: draftEmotion,
     });
     setEditingKey(null);
+  };
+
+  const handleCreateChar = (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = newCharName.trim();
+    if (!trimmed) return;
+    onAddCharacter(trimmed, newCharArchetype);
+    setNewCharName('');
   };
 
   const castList = Object.values(cast).filter((c) => c.speaker !== 'SFX');
@@ -133,7 +170,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           }`}
         >
           <Users className="w-3.5 h-3.5" />
-          <span>Elenco ({castList.length})</span>
+          <span>Vozes ({castList.length})</span>
         </button>
         <button
           onClick={() => setTab('pages')}
@@ -177,10 +214,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </div>
 
           {!analyzedPage || analyzedPage.status !== 'ready' ? (
-            <div className="rounded-xl border border-dashed border-zinc-800 p-6 text-center text-xs text-zinc-500">
-              {analyzedPage?.status === 'analyzing'
-                ? 'Analisando quadrinhos desta página...'
-                : 'Nenhuma cena mapeada nesta página ainda.'}
+            <div className="rounded-xl border border-dashed border-zinc-800 p-5 text-center space-y-3">
+              <p className="text-xs text-zinc-400 leading-relaxed">
+                {analyzedPage?.status === 'analyzing'
+                  ? 'Analisando quadrinhos e identificando personagens...'
+                  : 'Esta página ainda não foi analisada. Você já pode configurar vozes na aba "Vozes" ou clicar em Analisar.'}
+              </p>
+              {analyzedPage?.status !== 'analyzing' && (
+                <button
+                  type="button"
+                  onClick={() => setTab('cast')}
+                  className="px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-amber-400 text-xs font-semibold transition cursor-pointer"
+                >
+                  Ver Catálogo de Vozes ({voices.length} opções)
+                </button>
+              )}
             </div>
           ) : analyzedPage.panels.length === 0 ? (
             <div className="rounded-xl border border-zinc-800 p-5 text-center text-xs text-zinc-400">
@@ -345,67 +393,229 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </div>
       )}
 
-      {/* TAB 2: CAST (VOICES PER CHARACTER) */}
+      {/* TAB 2: CAST & VOICE STUDIO */}
       {tab === 'cast' && (
         <div className="flex-1 overflow-y-auto p-3 space-y-3">
-          <p className="text-[11px] text-zinc-400 px-1 leading-relaxed">
-            Cada personagem recebe automaticamente uma voz neural distinta. Ajuste timbre (tom) e velocidade quando quiser.
-          </p>
-
-          {castList.length === 0 ? (
-            <div className="rounded-xl border border-dashed border-zinc-800 p-6 text-center text-xs text-zinc-500">
-              Os personagens aparecem aqui conforme as páginas são analisadas.
+          {/* Global TTS Engine Switcher */}
+          <div className="rounded-xl border border-zinc-800 bg-zinc-950/80 p-2.5 space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-zinc-400">
+                Motor de Dublagem
+              </span>
+              <span className="text-[10px] text-amber-400 font-medium">
+                {voices.length} vozes disponíveis
+              </span>
             </div>
-          ) : (
-            castList.map((char) => {
-              const pitchVal = parseInt(char.pitch.replace('Hz', ''), 10) || 0;
-              const rateVal = parseInt(char.rate.replace('%', ''), 10) || 0;
-              return (
-                <div
-                  key={char.speaker}
-                  className="rounded-xl border border-zinc-800 bg-zinc-900/70 p-3 space-y-2.5"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span
-                        className="w-3 h-3 rounded-full shrink-0"
-                        style={{ backgroundColor: char.color }}
-                      />
-                      <span className="text-xs font-bold text-white truncate">
-                        {char.speaker}
-                      </span>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        audioEngine.previewVoice(
-                          char.voiceId,
-                          char.pitch,
-                          char.rate,
-                          `Olá, eu sou ${char.speaker}. A história continua.`,
-                        )
-                      }
-                      className="flex items-center gap-1 px-2 py-1 rounded-lg bg-zinc-800 hover:bg-amber-500 hover:text-zinc-950 text-zinc-300 text-[11px] font-medium transition cursor-pointer"
-                    >
-                      <Volume2 className="w-3 h-3" />
-                      <span>Testar</span>
-                    </button>
-                  </div>
+            <div className="grid grid-cols-3 gap-1">
+              <button
+                type="button"
+                onClick={() => onSwitchEngine('edge')}
+                className={`py-1.5 px-2 rounded-lg text-[11px] font-semibold transition cursor-pointer ${
+                  preferredEngine === 'edge'
+                    ? 'bg-amber-500 text-zinc-950'
+                    : 'bg-zinc-900 text-zinc-300 hover:bg-zinc-800'
+                }`}
+              >
+                Gratuito HD
+              </button>
+              <button
+                type="button"
+                onClick={() => onSwitchEngine('gemini')}
+                className={`py-1.5 px-2 rounded-lg text-[11px] font-semibold transition cursor-pointer ${
+                  preferredEngine === 'gemini'
+                    ? 'bg-amber-500 text-zinc-950'
+                    : 'bg-zinc-900 text-zinc-300 hover:bg-zinc-800'
+                }`}
+              >
+                Gemini IA
+              </button>
+              <button
+                type="button"
+                onClick={() => onSwitchEngine('elevenlabs')}
+                className={`py-1.5 px-2 rounded-lg text-[11px] font-semibold transition cursor-pointer ${
+                  preferredEngine === 'elevenlabs'
+                    ? 'bg-amber-500 text-zinc-950'
+                    : 'bg-zinc-900 text-zinc-300 hover:bg-zinc-800'
+                }`}
+              >
+                ElevenLabs
+              </button>
+            </div>
+            <p className="text-[10px] text-zinc-500 leading-snug">
+              {preferredEngine === 'edge' &&
+                '100% gratuito e imediato, com perfis de dublagem + filtros de estúdio.'}
+              {preferredEngine === 'gemini' &&
+                'Usa sua Gemini API Key para atuar com emoção real de cinema (grito, sussurro, ironia).'}
+              {preferredEngine === 'elevenlabs' &&
+                'Qualidade estúdio ElevenLabs Multilingual v2 (configure sua chave em IA & Config).'}
+            </p>
+          </div>
 
-                  <select
-                    value={char.voiceId}
-                    onChange={(e) =>
-                      onUpdateCast(char.speaker, { voiceId: e.target.value })
+          {/* Add Character Manually anytime */}
+          <form
+            onSubmit={handleCreateChar}
+            className="rounded-xl border border-zinc-800 bg-zinc-900/50 p-2.5 space-y-2"
+          >
+            <div className="text-[11px] font-semibold text-zinc-300">
+              Pré-configurar ou adicionar personagem
+            </div>
+            <div className="flex gap-1.5">
+              <input
+                value={newCharName}
+                onChange={(e) => setNewCharName(e.target.value)}
+                placeholder="Ex.: Thor, Homem-Aranha..."
+                className="flex-1 min-w-0 bg-zinc-950 border border-zinc-700 rounded-lg px-2.5 py-1.5 text-xs text-white placeholder:text-zinc-600 focus:outline-none focus:border-amber-500"
+              />
+              <button
+                type="submit"
+                disabled={!newCharName.trim()}
+                title="Adicionar personagem ao elenco"
+                className="px-2.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-zinc-950 font-bold text-xs flex items-center gap-1 transition cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Criar</span>
+              </button>
+            </div>
+            <select
+              value={newCharArchetype}
+              onChange={(e) => setNewCharArchetype(e.target.value as VoiceArchetype)}
+              className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-2 py-1 text-[11px] text-zinc-300 focus:outline-none focus:border-amber-500"
+            >
+              {Object.entries(ARCHETYPE_LABELS).map(([k, label]) => (
+                <option key={k} value={k}>
+                  Arquétipo: {label}
+                </option>
+              ))}
+            </select>
+          </form>
+
+          {/* Character Cards */}
+          {castList.map((char) => {
+            const resolvedOpt = resolveVoiceOption(char.voiceId, voices);
+            const activeEngine = char.engine || resolvedOpt.engine || 'edge';
+            const pitchVal = parseInt((char.pitch || '+0Hz').replace('Hz', ''), 10) || 0;
+            const rateVal = parseInt((char.rate || '+0%').replace('%', ''), 10) || 0;
+            const fxVal: AudioFxPreset = char.fx || 'none';
+
+            return (
+              <div
+                key={char.speaker}
+                className="rounded-xl border border-zinc-800 bg-zinc-900/75 p-3 space-y-2.5"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span
+                      className="w-3 h-3 rounded-full shrink-0"
+                      style={{ backgroundColor: char.color }}
+                    />
+                    <span className="text-xs font-bold text-white truncate">
+                      {char.speaker}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      audioEngine.previewCharacterVoice(
+                        char,
+                        `Eu sou ${char.speaker}. Prepare-se para a próxima cena!`,
+                        ttsKeys,
+                        onNotify,
+                      )
                     }
-                    className="w-full bg-zinc-800 border border-zinc-700 rounded-lg px-2.5 py-1.5 text-xs text-zinc-100 focus:outline-none focus:border-amber-500"
+                    className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-amber-500 hover:text-zinc-950 text-amber-300 text-[11px] font-semibold transition cursor-pointer"
                   >
-                    {voices.map((v) => (
-                      <option key={v.id} value={v.id}>
-                        {v.name}
+                    <Volume2 className="w-3 h-3" />
+                    <span>Ouvir</span>
+                  </button>
+                </div>
+
+                {/* Grouped Voice Selector (ALWAYS POPULATED!) */}
+                <div className="space-y-1">
+                  <select
+                    value={resolvedOpt.id}
+                    onChange={(e) => {
+                      const chosen = resolveVoiceOption(e.target.value, voices);
+                      onUpdateCast(char.speaker, {
+                        voiceId: chosen.id,
+                        engine: chosen.engine,
+                        pitch: chosen.defaultPitch,
+                        rate: chosen.defaultRate,
+                        fx:
+                          char.fx && char.fx !== 'none'
+                            ? char.fx
+                            : chosen.defaultFx || 'none',
+                        actingPrompt: char.actingPrompt || chosen.actingHint || '',
+                      });
+                    }}
+                    className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-2.5 py-1.5 text-xs text-zinc-100 focus:outline-none focus:border-amber-500"
+                  >
+                    <optgroup label="Vozes Neurais Gratuitas (Edge HD)">
+                      {groupedVoices.edge.map((v) => (
+                        <option key={v.id} value={v.id}>
+                          {v.name}
+                        </option>
+                      ))}
+                    </optgroup>
+                    <optgroup label="Gemini IA — Atuação Dramática">
+                      {groupedVoices.gemini.map((v) => (
+                        <option key={v.id} value={v.id}>
+                          {v.name}
+                        </option>
+                      ))}
+                    </optgroup>
+                    <optgroup label="ElevenLabs — Estúdio Profissional">
+                      {groupedVoices.elevenlabs.map((v) => (
+                        <option key={v.id} value={v.id}>
+                          {v.name}
+                        </option>
+                      ))}
+                    </optgroup>
+                  </select>
+                  <p className="text-[10px] text-zinc-500 px-0.5">
+                    {resolvedOpt.description}
+                  </p>
+                </div>
+
+                {/* Studio Audio FX Filter */}
+                <div className="flex items-center gap-2">
+                  <Sliders className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                  <select
+                    value={fxVal}
+                    onChange={(e) =>
+                      onUpdateCast(char.speaker, {
+                        fx: e.target.value as AudioFxPreset,
+                      })
+                    }
+                    title="Filtro de estúdio em tempo real (Web Audio)"
+                    className="flex-1 bg-zinc-950 border border-zinc-800 rounded-lg px-2 py-1 text-[11px] text-zinc-200 focus:outline-none focus:border-amber-500"
+                  >
+                    {Object.entries(AUDIO_FX_LABELS).map(([k, info]) => (
+                      <option key={k} value={k}>
+                        FX: {info.label}
                       </option>
                     ))}
                   </select>
+                </div>
 
+                {/* Acting Direction for Gemini TTS */}
+                {activeEngine === 'gemini' && (
+                  <div>
+                    <label className="block text-[10px] text-zinc-400 mb-1">
+                      Direção de atuação (como o dublador IA deve interpretar)
+                    </label>
+                    <input
+                      value={char.actingPrompt || ''}
+                      onChange={(e) =>
+                        onUpdateCast(char.speaker, { actingPrompt: e.target.value })
+                      }
+                      placeholder="Ex.: Voz rouca, idosa e cansada de rei nórdico"
+                      className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-2 py-1 text-[11px] text-zinc-200 placeholder:text-zinc-600 focus:outline-none focus:border-amber-500"
+                    />
+                  </div>
+                )}
+
+                {/* Pitch & Rate Sliders for Edge Neural */}
+                {activeEngine === 'edge' && (
                   <div className="grid grid-cols-2 gap-3 pt-0.5">
                     <div>
                       <div className="flex justify-between text-[10px] text-zinc-400 mb-1">
@@ -448,10 +658,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       />
                     </div>
                   </div>
-                </div>
-              );
-            })
-          )}
+                )}
+              </div>
+            );
+          })}
         </div>
       )}
 

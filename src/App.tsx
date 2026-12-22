@@ -24,18 +24,33 @@ import type {
   CameraMode,
   CharacterVoiceConfig,
   SpeechItem,
+  TtsEngine,
+  VoiceArchetype,
   VoiceOption,
 } from './types';
-import { loadPdfFile, renderPdfPage, type LoadedPdf, type RenderedPage } from './utils/pdfLoader';
-import { mergeCastFromPage } from './utils/castManager';
-import { audioEngine } from './utils/audioEngine';
+import { ALL_BUNDLED_VOICES } from './data/voiceCatalog';
+import {
+  loadPdfFile,
+  renderPdfPage,
+  type LoadedPdf,
+  type RenderedPage,
+} from './utils/pdfLoader';
+import {
+  buildCharacterForArchetype,
+  createStarterCast,
+  mergeCastFromPage,
+  switchCastEngine,
+} from './utils/castManager';
+import { audioEngine, type TtsApiKeys } from './utils/audioEngine';
 import { ComicStage } from './components/ComicStage';
 import { Sidebar } from './components/Sidebar';
 import { SettingsModal } from './components/SettingsModal';
 import { THOR_10_CAST, THOR_10_PAGES } from './data/thor10Preset';
 
 const STORAGE_API_KEY = 'quadrivoz_gemini_api_key';
+const STORAGE_ELEVEN_KEY = 'quadrivoz_elevenlabs_api_key';
 const STORAGE_MODEL = 'quadrivoz_gemini_model';
+const STORAGE_ENGINE = 'quadrivoz_tts_engine';
 
 function getPlayableCoords(
   page: AnalyzedPage | undefined,
@@ -60,11 +75,27 @@ export default function App() {
   const [renderedPages, setRenderedPages] = useState<Record<number, RenderedPage>>({});
   const [thumbnails, setThumbnails] = useState<Record<number, string>>({});
 
-  // Comic script & cast
+  // Settings & API Keys
+  const [apiKey, setApiKey] = useState(() => localStorage.getItem(STORAGE_API_KEY) || '');
+  const [elevenLabsKey, setElevenLabsKey] = useState(
+    () => localStorage.getItem(STORAGE_ELEVEN_KEY) || '',
+  );
+  const [model, setModel] = useState(
+    () => localStorage.getItem(STORAGE_MODEL) || 'gemini-2.5-flash',
+  );
+  const [preferredEngine, setPreferredEngine] = useState<TtsEngine>(
+    () => (localStorage.getItem(STORAGE_ENGINE) as TtsEngine) || 'edge',
+  );
+
+  // Comic script & cast (voices initialized synchronously from bundle — NEVER empty!)
   const [pages, setPages] = useState<Record<number, AnalyzedPage>>({});
-  const [cast, setCast] = useState<Record<string, CharacterVoiceConfig>>({});
-  const [voices, setVoices] = useState<VoiceOption[]>([]);
+  const [cast, setCast] = useState<Record<string, CharacterVoiceConfig>>(() =>
+    createStarterCast('edge'),
+  );
+  const [customElevenVoices, setCustomElevenVoices] = useState<VoiceOption[]>([]);
+  const [isSyncingElevenLabs, setIsSyncingElevenLabs] = useState(false);
   const [hasEnvKey, setHasEnvKey] = useState(false);
+  const [hasEnvElevenLabsKey, setHasEnvElevenLabsKey] = useState(false);
 
   // Navigation & Playback
   const [currentPage, setCurrentPage] = useState(1);
@@ -82,12 +113,6 @@ export default function App() {
   const [isBatchAnalyzing, setIsBatchAnalyzing] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
-  // Settings
-  const [apiKey, setApiKey] = useState(() => localStorage.getItem(STORAGE_API_KEY) || '');
-  const [model, setModel] = useState(
-    () => localStorage.getItem(STORAGE_MODEL) || 'gemini-2.5-flash',
-  );
-
   const fileInputRef = useRef<HTMLInputElement>(null);
   const analyzingPagesRef = useRef<Set<number>>(new Set());
   const pagesRef = useRef(pages);
@@ -95,36 +120,121 @@ export default function App() {
   const castRef = useRef(cast);
   castRef.current = cast;
 
+  const voices = useMemo(() => {
+    if (customElevenVoices.length === 0) return ALL_BUNDLED_VOICES;
+    const bundledIds = new Set(ALL_BUNDLED_VOICES.map((v) => v.id));
+    const extras = customElevenVoices.filter((v) => !bundledIds.has(v.id));
+    return [...ALL_BUNDLED_VOICES, ...extras];
+  }, [customElevenVoices]);
+
+  const ttsKeys: TtsApiKeys = useMemo(
+    () => ({
+      geminiApiKey: apiKey.trim() || undefined,
+      elevenLabsApiKey: elevenLabsKey.trim() || undefined,
+    }),
+    [apiKey, elevenLabsKey],
+  );
+
   const showToast = useCallback((msg: string) => {
     setToast(msg);
     window.setTimeout(() => {
       setToast((prev) => (prev === msg ? null : prev));
-    }, 3600);
+    }, 4000);
   }, []);
 
-  // Save settings
+  // Persist user settings
   useEffect(() => {
     localStorage.setItem(STORAGE_API_KEY, apiKey);
   }, [apiKey]);
 
   useEffect(() => {
+    localStorage.setItem(STORAGE_ELEVEN_KEY, elevenLabsKey);
+  }, [elevenLabsKey]);
+
+  useEffect(() => {
     localStorage.setItem(STORAGE_MODEL, model);
   }, [model]);
 
-  // Fetch backend health & curated Edge Neural voices
+  useEffect(() => {
+    localStorage.setItem(STORAGE_ENGINE, preferredEngine);
+  }, [preferredEngine]);
+
+  // Fetch backend health
   useEffect(() => {
     fetch('/api/health')
       .then((r) => r.json())
-      .then((d) => setHasEnvKey(Boolean(d.hasEnvGeminiKey)))
-      .catch(() => {});
-
-    fetch('/api/voices')
-      .then((r) => r.json())
       .then((d) => {
-        if (Array.isArray(d.voices)) setVoices(d.voices);
+        setHasEnvKey(Boolean(d.hasEnvGeminiKey));
+        setHasEnvElevenLabsKey(Boolean(d.hasEnvElevenLabsKey));
       })
       .catch(() => {});
   }, []);
+
+  // Sync custom ElevenLabs voices
+  const handleSyncElevenLabsVoices = useCallback(async () => {
+    setIsSyncingElevenLabs(true);
+    try {
+      const resp = await fetch('/api/elevenlabs-voices', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ apiKey: elevenLabsKey.trim() || undefined }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        throw new Error(data.error || 'Erro ao sincronizar ElevenLabs.');
+      }
+      if (Array.isArray(data.voices)) {
+        setCustomElevenVoices(data.voices);
+        showToast(`${data.voices.length} vozes da ElevenLabs sincronizadas!`);
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Falha ao sincronizar ElevenLabs.');
+    } finally {
+      setIsSyncingElevenLabs(false);
+    }
+  }, [elevenLabsKey, showToast]);
+
+  // Switch engine across entire cast
+  const handleSwitchEngine = useCallback(
+    (targetEngine: TtsEngine) => {
+      if (targetEngine === 'gemini' && !apiKey.trim() && !hasEnvKey) {
+        setSettingsOpen(true);
+        showToast('Adicione sua Gemini API Key para ativar as vozes com atuação IA.');
+      } else if (
+        targetEngine === 'elevenlabs' &&
+        !elevenLabsKey.trim() &&
+        !hasEnvElevenLabsKey
+      ) {
+        setSettingsOpen(true);
+        showToast('Adicione sua ElevenLabs API Key para usar o motor ElevenLabs.');
+      }
+      setPreferredEngine(targetEngine);
+      setCast((prev) => switchCastEngine(prev, targetEngine));
+    },
+    [apiKey, hasEnvKey, elevenLabsKey, hasEnvElevenLabsKey, showToast],
+  );
+
+  // Add manual character
+  const handleAddCharacter = useCallback(
+    (speaker: string, archetype: VoiceArchetype) => {
+      setCast((prev) => {
+        if (prev[speaker]) return prev;
+        const used = new Set(Object.values(prev).map((c) => c.voiceId));
+        return {
+          ...prev,
+          [speaker]: buildCharacterForArchetype(
+            speaker,
+            archetype,
+            preferredEngine,
+            Object.keys(prev).length,
+            used,
+          ),
+        };
+      });
+      showToast(`Personagem "${speaker}" adicionado ao elenco!`);
+    },
+    [preferredEngine, showToast],
+  );
 
   // Ensure a rendered high-res page exists in memory
   const ensureRenderedPage = useCallback(
@@ -138,7 +248,7 @@ export default function App() {
     [renderedPages],
   );
 
-  // Render current page + pre-render next page for instant page turns
+  // Render current page + pre-render next page
   useEffect(() => {
     if (!pdf) return;
     let cancelled = false;
@@ -167,7 +277,7 @@ export default function App() {
     };
   }, [pdf, currentPage, renderedPages]);
 
-  // Lazily generate sidebar thumbnails after loading a PDF
+  // Lazily generate sidebar thumbnails
   useEffect(() => {
     if (!pdf) return;
     let cancelled = false;
@@ -180,7 +290,7 @@ export default function App() {
             setThumbnails((prev) => ({ ...prev, [p]: thumb.dataUrl }));
           }
         } catch {
-          // ignore individual thumbnail error
+          // ignore
         }
       }
     })();
@@ -189,30 +299,36 @@ export default function App() {
     };
   }, [pdf]);
 
-  // Debounced auto-save of analyzed pages & cast to local server cache
+  // Persist project script & cast in BOTH localStorage (works on Vercel!) and local server cache
   useEffect(() => {
     if (!pdf) return;
     const readyCount = Object.values(pages).filter((p) => p.status === 'ready').length;
-    if (readyCount === 0) return;
+    if (readyCount === 0 && Object.keys(cast).length <= 2) return;
 
     const timer = window.setTimeout(() => {
+      const payload = {
+        id: pdf.projectId,
+        title: pdf.title,
+        totalPages: pdf.totalPages,
+        pages,
+        cast,
+      };
+      try {
+        localStorage.setItem(`quadrivoz_proj_${pdf.projectId}`, JSON.stringify(payload));
+      } catch {
+        // storage quota full
+      }
       fetch(`/api/projects/${pdf.projectId}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          id: pdf.projectId,
-          title: pdf.title,
-          totalPages: pdf.totalPages,
-          pages,
-          cast,
-        }),
+        body: JSON.stringify(payload),
       }).catch(() => {});
-    }, 900);
+    }, 800);
 
     return () => window.clearTimeout(timer);
   }, [pdf, pages, cast]);
 
-  // Analyze a single page via backend Gemini Vision endpoint
+  // Analyze a single page via Gemini Vision
   const analyzePage = useCallback(
     async (pageNum: number, force = false): Promise<AnalyzedPage | null> => {
       if (!pdf) return null;
@@ -233,10 +349,11 @@ export default function App() {
 
       try {
         const rendered =
-          renderedPages[pageNum] ||
-          (await ensureRenderedPage(pdf.doc, pageNum));
+          renderedPages[pageNum] || (await ensureRenderedPage(pdf.doc, pageNum));
 
-        const knownCharacters = Object.keys(castRef.current).filter((s) => s !== 'SFX');
+        const knownCharacters = Object.keys(castRef.current).filter(
+          (s) => s !== 'SFX' && s !== 'Herói Principal',
+        );
         const prevSummary = pagesRef.current[pageNum - 1]?.summary || '';
 
         const resp = await fetch('/api/analyze-page', {
@@ -261,7 +378,7 @@ export default function App() {
 
         const analyzed = data as AnalyzedPage;
         setPages((prev) => ({ ...prev, [pageNum]: analyzed }));
-        setCast((prev) => mergeCastFromPage(prev, analyzed));
+        setCast((prev) => mergeCastFromPage(prev, analyzed, preferredEngine));
         return analyzed;
       } catch (err) {
         const message = err instanceof Error ? err.message : 'Erro ao analisar página.';
@@ -280,10 +397,9 @@ export default function App() {
         analyzingPagesRef.current.delete(pageNum);
       }
     },
-    [pdf, renderedPages, ensureRenderedPage, apiKey, model],
+    [pdf, renderedPages, ensureRenderedPage, apiKey, model, preferredEngine],
   );
 
-  // Batch analyze N pending pages starting from currentPage
   const handleBatchAnalyze = useCallback(
     async (count: number) => {
       if (!pdf || isBatchAnalyzing) return;
@@ -302,7 +418,9 @@ export default function App() {
           done++;
         }
         if (done > 0) {
-          showToast(`${done} página${done > 1 ? 's' : ''} analisada${done > 1 ? 's' : ''} com sucesso!`);
+          showToast(
+            `${done} página${done > 1 ? 's' : ''} analisada${done > 1 ? 's' : ''} com sucesso!`,
+          );
         }
       } finally {
         setIsBatchAnalyzing(false);
@@ -325,7 +443,7 @@ export default function App() {
       setRenderedPages({});
       setThumbnails({});
       setPages({});
-      setCast({});
+      setCast(createStarterCast(preferredEngine));
       setCurrentPage(1);
       setActivePanelIndex(0);
       setActiveItemIndex(0);
@@ -334,19 +452,42 @@ export default function App() {
         const loaded = await loadPdfFile(file);
         setPdf(loaded);
 
-        // Try loading saved cache for this exact PDF
+        // 1. Check browser localStorage cache first (instant on Vercel & local!)
+        let restored = false;
         try {
-          const cacheResp = await fetch(`/api/projects/${loaded.projectId}`);
-          if (cacheResp.ok) {
-            const cached = await cacheResp.json();
-            if (cached.pages && Object.keys(cached.pages).length > 0) {
-              setPages(cached.pages);
-              if (cached.cast) setCast(cached.cast);
-              showToast('Roteiro salvo carregado instantaneamente do cache local!');
+          const localRaw = localStorage.getItem(`quadrivoz_proj_${loaded.projectId}`);
+          if (localRaw) {
+            const parsed = JSON.parse(localRaw);
+            if (parsed.pages && Object.keys(parsed.pages).length > 0) {
+              setPages(parsed.pages);
+              if (parsed.cast && Object.keys(parsed.cast).length > 0) {
+                setCast(parsed.cast);
+              }
+              restored = true;
+              showToast('Roteiro e vozes restaurados automaticamente!');
             }
           }
         } catch {
-          // no cache yet
+          // ignore
+        }
+
+        // 2. Fallback to local server disk cache
+        if (!restored) {
+          try {
+            const cacheResp = await fetch(`/api/projects/${loaded.projectId}`);
+            if (cacheResp.ok) {
+              const cached = await cacheResp.json();
+              if (cached.pages && Object.keys(cached.pages).length > 0) {
+                setPages(cached.pages);
+                if (cached.cast && Object.keys(cached.cast).length > 0) {
+                  setCast(cached.cast);
+                }
+                showToast('Roteiro salvo carregado do cache local!');
+              }
+            }
+          } catch {
+            // no cache yet
+          }
         }
       } catch (err) {
         showToast(
@@ -356,20 +497,24 @@ export default function App() {
         setIsLoadingPdf(false);
       }
     },
-    [showToast],
+    [preferredEngine, showToast],
   );
 
-  // Load bundled 22-page Thor #10 faithful script
+  // Load bundled 22-page Thor #10 faithful script (adapted to active engine!)
   const handleLoadThor10Preset = useCallback(() => {
     audioEngine.stop();
     setIsPlaying(false);
     setPages(THOR_10_PAGES);
-    setCast(THOR_10_CAST);
+    const presetCast =
+      preferredEngine === 'edge'
+        ? THOR_10_CAST
+        : switchCastEngine(THOR_10_CAST, preferredEngine);
+    setCast(presetCast);
     setCurrentPage((prev) => (prev === 1 ? 2 : prev));
     setActivePanelIndex(0);
     setActiveItemIndex(0);
-    showToast('Roteiro completo de Thor #10 (22 páginas) carregado! Dê o play.');
-  }, [showToast]);
+    showToast('Roteiro completo de Thor #10 (22 páginas + 13 vozes) carregado!');
+  }, [preferredEngine, showToast]);
 
   const currentAnalyzedPage = pages[currentPage];
   const currentPanel = currentAnalyzedPage?.panels[activePanelIndex];
@@ -382,7 +527,6 @@ export default function App() {
     return pdf.totalPages === 22 || pdf.title.toLowerCase().includes('thor');
   }, [pdf, pages]);
 
-  // Navigation helpers
   const goToPage = useCallback(
     (pageNum: number, autoStart = false) => {
       if (!pdf) return;
@@ -412,7 +556,6 @@ export default function App() {
         return;
       }
 
-      // If current item wasn't in playable list (e.g. SFX skipped), find first after it
       const nextAfter = coords.find(
         (c) =>
           c.panelIndex > activePanelIndex ||
@@ -424,7 +567,6 @@ export default function App() {
         return;
       }
 
-      // End of page -> advance page if allowed
       if (pdf && autoAdvancePages && currentPage < pdf.totalPages) {
         setCurrentPage((p) => p + 1);
         setActivePanelIndex(0);
@@ -479,7 +621,7 @@ export default function App() {
     [currentPage, activePanelIndex, pdf, goToPage, isPlaying],
   );
 
-  // Lookahead page analysis while playing (analyzes page N+1 silently in background!)
+  // Lookahead page analysis while playing
   useEffect(() => {
     if (!isPlaying || !pdf) return;
     if (!apiKey.trim() && !hasEnvKey) return;
@@ -499,19 +641,20 @@ export default function App() {
 
     const page = pages[currentPage];
     if (!page || page.status === 'idle') {
-      // Automatically analyze current page if API key is configured
       if (apiKey.trim() || hasEnvKey) {
         analyzePage(currentPage);
       } else {
         setIsPlaying(false);
         setSettingsOpen(true);
-        showToast('Configure sua Gemini API Key ou carregue o roteiro pronto para reproduzir.');
+        showToast(
+          'Configure sua Gemini API Key para analisar esta HQ ou carregue o roteiro pronto do Thor #10.',
+        );
       }
       return;
     }
 
     if (page.status === 'analyzing') {
-      return; // wait seamlessly until analysis completes
+      return;
     }
 
     if (page.status === 'error') {
@@ -521,7 +664,6 @@ export default function App() {
 
     const coords = getPlayableCoords(page, readSfx);
     if (coords.length === 0) {
-      // Silent/wordless page -> brief cinematic beat then advance
       const timer = window.setTimeout(() => {
         if (pdf && autoAdvancePages && currentPage < pdf.totalPages) {
           setCurrentPage((p) => p + 1);
@@ -534,12 +676,11 @@ export default function App() {
       return () => window.clearTimeout(timer);
     }
 
-    let matchIdx = coords.findIndex(
+    const matchIdx = coords.findIndex(
       (c) => c.panelIndex === activePanelIndex && c.itemIndex === activeItemIndex,
     );
 
     if (matchIdx === -1) {
-      // Jump cleanly to first playable item at or after cursor
       const firstAfter = coords.findIndex(
         (c) =>
           c.panelIndex > activePanelIndex ||
@@ -553,23 +694,24 @@ export default function App() {
 
     const targetItem = coords[matchIdx].item;
 
-    // Prefetch the next 3 bubbles (including next page if ready!) for zero-gap fluidity
+    // Prefetch upcoming bubbles (3 ahead on Edge, 1 ahead on Gemini/ElevenLabs to save API quota!)
+    const maxLookahead = preferredEngine === 'edge' ? 3 : 1;
     const lookahead: SpeechItem[] = [];
-    for (let i = matchIdx + 1; i < coords.length && lookahead.length < 3; i++) {
+    for (let i = matchIdx + 1; i < coords.length && lookahead.length < maxLookahead; i++) {
       lookahead.push(coords[i].item);
     }
-    if (lookahead.length < 3 && pdf && currentPage < pdf.totalPages) {
+    if (lookahead.length < maxLookahead && pdf && currentPage < pdf.totalPages) {
       const nextCoords = getPlayableCoords(pages[currentPage + 1], readSfx);
-      for (let i = 0; i < nextCoords.length && lookahead.length < 3; i++) {
+      for (let i = 0; i < nextCoords.length && lookahead.length < maxLookahead; i++) {
         lookahead.push(nextCoords[i].item);
       }
     }
-    audioEngine.prefetch(lookahead, cast, speed);
+    audioEngine.prefetch(lookahead, cast, speed, ttsKeys);
 
     setIsLoadingAudio(true);
     let cancelled = false;
 
-    audioEngine.playItem(targetItem, cast, speed, {
+    audioEngine.playItem(targetItem, cast, speed, ttsKeys, {
       onAudioStart: () => {
         if (!cancelled) setIsLoadingAudio(false);
       },
@@ -604,6 +746,8 @@ export default function App() {
     pdf,
     apiKey,
     hasEnvKey,
+    preferredEngine,
+    ttsKeys,
     analyzePage,
     advanceNextBubble,
     showToast,
@@ -654,7 +798,6 @@ export default function App() {
     isPlaying,
   ]);
 
-  // Inline script editing handlers
   const handleUpdateItem = useCallback(
     (panelIndex: number, itemIndex: number, updated: SpeechItem) => {
       setPages((prev) => {
@@ -669,11 +812,11 @@ export default function App() {
               },
         );
         const nextPage = { ...page, panels };
-        setCast((c) => mergeCastFromPage(c, nextPage));
+        setCast((c) => mergeCastFromPage(c, nextPage, preferredEngine));
         return { ...prev, [currentPage]: nextPage };
       });
     },
-    [currentPage],
+    [currentPage, preferredEngine],
   );
 
   const handleDeleteItem = useCallback(
@@ -754,7 +897,6 @@ export default function App() {
 
   return (
     <div className="h-screen w-screen flex flex-col bg-zinc-950 text-zinc-100 overflow-hidden">
-      {/* Hidden file input */}
       <input
         ref={fileInputRef}
         type="file"
@@ -788,7 +930,7 @@ export default function App() {
               )}
             </div>
             <p className="text-[11px] text-zinc-500 leading-none mt-0.5 hidden sm:block">
-              Narrador cinematográfico de HQs • Quadrinho por quadrinho, fiel aos balões
+              30+ vozes (Edge HD, Gemini Atuação IA e ElevenLabs) + Filtros de Estúdio
             </p>
           </div>
         </div>
@@ -809,9 +951,9 @@ export default function App() {
             className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs font-medium text-zinc-200 transition cursor-pointer"
           >
             <Settings className="w-3.5 h-3.5 text-amber-400" />
-            <span className="hidden sm:inline">IA & Config</span>
+            <span className="hidden sm:inline">IA & Vozes</span>
             {!apiKey && !hasEnvKey && (
-              <span className="w-2 h-2 rounded-full bg-amber-400" title="Sem API Key configurada" />
+              <span className="w-2 h-2 rounded-full bg-amber-400" title="Sem Gemini API Key configurada" />
             )}
           </button>
 
@@ -837,40 +979,38 @@ export default function App() {
           <div className="flex items-center gap-2 text-xs text-amber-200">
             <Wand2 className="w-4 h-4 text-amber-400 shrink-0" />
             <span>
-              <strong>Thor #10 detectado!</strong> Quer testar agora mesmo com o roteiro completo (22 páginas, quadrinho por quadrinho, sem gastar API)?
+              <strong>Thor #10 detectado!</strong> Carregue o elenco completo (13 personagens com efeitos de estúdio: armadura do Homem de Ferro, eco de Odin, voz de Laufey).
             </span>
           </div>
           <button
             onClick={handleLoadThor10Preset}
             className="px-3.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-zinc-950 font-bold text-xs transition shadow-md shadow-amber-500/20 cursor-pointer"
           >
-            Carregar Roteiro Thor #10 Agora
+            Carregar Roteiro & Elenco Thor #10
           </button>
         </div>
       )}
 
       {/* MAIN CONTENT */}
       {!pdf ? (
-        /* WELCOME / UPLOAD SCREEN */
         <main className="flex-1 flex items-center justify-center p-6 overflow-y-auto">
           <div className="max-w-2xl w-full space-y-6">
             <div className="text-center space-y-2.5">
               <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-amber-500/10 border border-amber-500/25 text-amber-300 text-xs font-medium">
                 <Sparkles className="w-3.5 h-3.5" />
-                <span>Leitura Ocidental • Zoom por Quadrinho • Vozes Neurais PT-BR</span>
+                <span>3 Motores de Voz • Filtros de Estúdio • Zoom por Quadrinho</span>
               </div>
               <h1 className="text-3xl sm:text-4xl font-extrabold tracking-tight text-white">
                 Transforme sua HQ em um{' '}
                 <span className="text-transparent bg-clip-text bg-gradient-to-r from-amber-400 to-orange-500">
-                  áudio-drama fluido
+                  áudio-drama de cinema
                 </span>
               </h1>
               <p className="text-sm text-zinc-400 max-w-xl mx-auto leading-relaxed">
-                Suba qualquer HQ em PDF. A câmera acompanha cena por cena, dando foco em cada quadrinho enquanto vozes naturais narram literalmente cada balão na ordem exata da história.
+                Suba qualquer HQ em PDF. Escolha entre vozes neurais gratuitas, Gemini IA com atuação dramática ou ElevenLabs, com efeitos em tempo real (armadura metálica, eco divino, voz de titã).
               </p>
             </div>
 
-            {/* Drag & Drop zone */}
             <div
               onDragOver={(e) => {
                 e.preventDefault();
@@ -905,7 +1045,6 @@ export default function App() {
               </span>
             </div>
 
-            {/* 3 Feature cards */}
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div className="rounded-2xl bg-zinc-900/60 border border-zinc-800/80 p-4">
                 <div className="text-amber-400 font-bold text-xs mb-1">
@@ -917,27 +1056,25 @@ export default function App() {
               </div>
               <div className="rounded-2xl bg-zinc-900/60 border border-zinc-800/80 p-4">
                 <div className="text-amber-400 font-bold text-xs mb-1">
-                  2. Quadrinho por quadrinho
+                  2. 30+ vozes & atuação IA
                 </div>
                 <p className="text-xs text-zinc-400 leading-relaxed">
-                  Câmera cinematográfica faz zoom e destaque automático na cena e no balão ativo.
+                  Alterne entre Edge HD gratuito, Gemini TTS com direção de cena ou ElevenLabs.
                 </p>
               </div>
               <div className="rounded-2xl bg-zinc-900/60 border border-zinc-800/80 p-4">
                 <div className="text-amber-400 font-bold text-xs mb-1">
-                  3. Vozes distintas e fluidas
+                  3. Filtros de estúdio
                 </div>
                 <p className="text-xs text-zinc-400 leading-relaxed">
-                  Elenco neural gratuito com pré-carregamento antecipado — zero travamento entre falas.
+                  Capacete metálico (Homem de Ferro), eco divino, voz de monstro/gigante e chorus cósmico.
                 </p>
               </div>
             </div>
           </div>
         </main>
       ) : (
-        /* ACTIVE COMIC PLAYER */
         <div className="flex-1 flex min-h-0 overflow-hidden">
-          {/* Left: Cinema Stage + Bottom Subtitle & Transport Dock */}
           <div className="flex-1 flex flex-col min-w-0">
             <ComicStage
               renderedPage={renderedPages[currentPage] || null}
@@ -958,7 +1095,6 @@ export default function App() {
 
             {/* CINEMA SUBTITLE & PLAYBACK DOCK */}
             <div className="shrink-0 border-t border-zinc-800/80 bg-zinc-950/95 backdrop-blur-md">
-              {/* Subtitle ribbon */}
               {showSubtitles && currentItem && (
                 <div className="px-5 pt-3 pb-2 border-b border-zinc-900 flex items-start gap-3">
                   <div className="flex items-center gap-2 shrink-0 pt-0.5">
@@ -991,7 +1127,6 @@ export default function App() {
                 </div>
               )}
 
-              {/* Thin progress bar across bubbles on current page */}
               {totalPlayableOnPage.length > 0 && (
                 <div className="h-1 bg-zinc-900 w-full overflow-hidden">
                   <div
@@ -1005,9 +1140,7 @@ export default function App() {
                 </div>
               )}
 
-              {/* Transport controls row */}
               <div className="px-4 py-2.5 flex items-center justify-between gap-3">
-                {/* Page Navigation */}
                 <div className="flex items-center gap-1.5">
                   <button
                     onClick={() => goToPage(currentPage - 1)}
@@ -1033,7 +1166,6 @@ export default function App() {
                   </button>
                 </div>
 
-                {/* Center Transport Controls */}
                 <div className="flex items-center gap-1.5 sm:gap-2">
                   <button
                     onClick={() => stepPanel(-1)}
@@ -1078,7 +1210,6 @@ export default function App() {
                   </button>
                 </div>
 
-                {/* Right Playback Options */}
                 <div className="flex items-center gap-2">
                   <button
                     onClick={() =>
@@ -1107,7 +1238,6 @@ export default function App() {
             </div>
           </div>
 
-          {/* Right Sidebar */}
           {sidebarOpen && (
             <Sidebar
               currentPage={currentPage}
@@ -1119,6 +1249,8 @@ export default function App() {
               isPlaying={isPlaying}
               cast={cast}
               voices={voices}
+              preferredEngine={preferredEngine}
+              ttsKeys={ttsKeys}
               isBatchAnalyzing={isBatchAnalyzing}
               onSelectPage={(p) => goToPage(p)}
               onSelectBubble={(pIdx, iIdx) => {
@@ -1129,29 +1261,35 @@ export default function App() {
               onUpdateItem={handleUpdateItem}
               onDeleteItem={handleDeleteItem}
               onUpdateCast={handleUpdateCast}
+              onAddCharacter={handleAddCharacter}
+              onSwitchEngine={handleSwitchEngine}
               onAnalyzePage={(p) => analyzePage(p, true)}
               onBatchAnalyze={handleBatchAnalyze}
+              onNotify={showToast}
             />
           )}
         </div>
       )}
 
-      {/* Toast notification */}
       {toast && (
         <div className="fixed bottom-20 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-xl bg-zinc-900/95 border border-amber-500/40 text-xs font-medium text-amber-100 shadow-2xl backdrop-blur-md">
           {toast}
         </div>
       )}
 
-      {/* Settings Modal */}
       <SettingsModal
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}
         apiKey={apiKey}
         onChangeApiKey={setApiKey}
+        elevenLabsKey={elevenLabsKey}
+        onChangeElevenLabsKey={setElevenLabsKey}
+        onSyncElevenLabsVoices={handleSyncElevenLabsVoices}
+        isSyncingElevenLabs={isSyncingElevenLabs}
         model={model}
         onChangeModel={setModel}
         hasEnvKey={hasEnvKey}
+        hasEnvElevenLabsKey={hasEnvElevenLabsKey}
         readSfx={readSfx}
         onToggleReadSfx={() => setReadSfx((v) => !v)}
         autoAdvancePages={autoAdvancePages}

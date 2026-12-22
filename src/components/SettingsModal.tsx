@@ -1,14 +1,27 @@
 import React, { useRef } from 'react';
-import { X, Key, Download, Upload, Sparkles, CheckCircle2 } from 'lucide-react';
+import {
+  X,
+  Key,
+  Download,
+  Upload,
+  Sparkles,
+  CheckCircle2,
+  RefreshCw,
+} from 'lucide-react';
 
 interface SettingsModalProps {
   open: boolean;
   onClose: () => void;
   apiKey: string;
   onChangeApiKey: (key: string) => void;
+  elevenLabsKey: string;
+  onChangeElevenLabsKey: (key: string) => void;
+  onSyncElevenLabsVoices: () => void;
+  isSyncingElevenLabs: boolean;
   model: string;
   onChangeModel: (model: string) => void;
   hasEnvKey: boolean;
+  hasEnvElevenLabsKey: boolean;
   readSfx: boolean;
   onToggleReadSfx: () => void;
   autoAdvancePages: boolean;
@@ -24,9 +37,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onClose,
   apiKey,
   onChangeApiKey,
+  elevenLabsKey,
+  onChangeElevenLabsKey,
+  onSyncElevenLabsVoices,
+  isSyncingElevenLabs,
   model,
   onChangeModel,
   hasEnvKey,
+  hasEnvElevenLabsKey,
   readSfx,
   onToggleReadSfx,
   autoAdvancePages,
@@ -46,7 +64,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         <div className="px-5 py-4 border-b border-zinc-800 flex items-center justify-between">
           <div className="flex items-center gap-2">
             <Key className="w-4 h-4 text-amber-400" />
-            <h2 className="text-base font-bold text-white">Configurações & IA</h2>
+            <h2 className="text-base font-bold text-white">IA, Vozes & Configurações</h2>
           </div>
           <button
             onClick={onClose}
@@ -61,11 +79,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           <div className="space-y-2">
             <div className="flex items-center justify-between">
               <label className="text-xs font-semibold text-zinc-200">
-                Chave da API Google Gemini (para analisar qualquer HQ PDF)
+                1. Chave Google Gemini (Leitura de PDFs + Vozes Gemini com Atuação)
               </label>
               {hasEnvKey && !apiKey && (
                 <span className="inline-flex items-center gap-1 text-[11px] text-emerald-400">
-                  <CheckCircle2 className="w-3 h-3" /> Detectada no .env
+                  <CheckCircle2 className="w-3 h-3" /> Ativa no servidor
                 </span>
               )}
             </div>
@@ -74,10 +92,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               value={apiKey}
               onChange={(e) => onChangeApiKey(e.target.value)}
               placeholder="AIzaSy..."
-              className="w-full rounded-xl bg-zinc-950 border border-zinc-700 px-3.5 py-2.5 text-sm text-white placeholder:text-zinc-600 focus:outline-none focus:border-amber-500"
+              className="w-full rounded-xl bg-zinc-950 border border-zinc-700 px-3.5 py-2 text-sm text-white placeholder:text-zinc-600 focus:outline-none focus:border-amber-500"
             />
             <p className="text-[11px] text-zinc-400 leading-relaxed">
-              Salva apenas localmente no seu navegador. Você pode gerar uma chave gratuita no{' '}
+              Habilita tanto a leitura automática de qualquer HQ PDF quanto as{' '}
+              <strong className="text-amber-300">10 vozes Gemini IA com atuação dramática</strong>. Crie grátis no{' '}
               <a
                 href="https://aistudio.google.com/apikey"
                 target="_blank"
@@ -86,19 +105,57 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               >
                 Google AI Studio
               </a>
-              . As vozes neurais (Edge TTS) são <strong>100% gratuitas</strong> e não precisam de chave.
+              .
+            </p>
+          </div>
+
+          {/* ElevenLabs API Key */}
+          <div className="space-y-2 pt-1 border-t border-zinc-800/80">
+            <div className="flex items-center justify-between">
+              <label className="text-xs font-semibold text-zinc-200">
+                2. Chave ElevenLabs (Opcional — Dublagem Estúdio + Suas Vozes)
+              </label>
+              {hasEnvElevenLabsKey && !elevenLabsKey && (
+                <span className="inline-flex items-center gap-1 text-[11px] text-emerald-400">
+                  <CheckCircle2 className="w-3 h-3" /> Ativa no servidor
+                </span>
+              )}
+            </div>
+            <div className="flex gap-2">
+              <input
+                type="password"
+                value={elevenLabsKey}
+                onChange={(e) => onChangeElevenLabsKey(e.target.value)}
+                placeholder="sk_..."
+                className="flex-1 rounded-xl bg-zinc-950 border border-zinc-700 px-3.5 py-2 text-sm text-white placeholder:text-zinc-600 focus:outline-none focus:border-amber-500"
+              />
+              <button
+                type="button"
+                onClick={onSyncElevenLabsVoices}
+                disabled={isSyncingElevenLabs || (!elevenLabsKey.trim() && !hasEnvElevenLabsKey)}
+                className="px-3 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 disabled:opacity-40 text-amber-300 text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer"
+              >
+                <RefreshCw
+                  className={`w-3.5 h-3.5 ${isSyncingElevenLabs ? 'animate-spin' : ''}`}
+                />
+                <span>Sincronizar</span>
+              </button>
+            </div>
+            <p className="text-[11px] text-zinc-400 leading-relaxed">
+              Se você tiver vozes adicionadas ou licenciadas na sua conta ElevenLabs, clique em{' '}
+              <strong>Sincronizar</strong> para trazê-las direto para o seletor de personagens.
             </p>
           </div>
 
           {/* Model selector */}
-          <div className="space-y-2">
+          <div className="space-y-2 pt-1 border-t border-zinc-800/80">
             <label className="text-xs font-semibold text-zinc-200">
               Modelo de Visão para leitura dos quadrinhos
             </label>
             <select
               value={model}
               onChange={(e) => onChangeModel(e.target.value)}
-              className="w-full rounded-xl bg-zinc-950 border border-zinc-700 px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-amber-500"
+              className="w-full rounded-xl bg-zinc-950 border border-zinc-700 px-3.5 py-2 text-sm text-white focus:outline-none focus:border-amber-500"
             >
               <option value="gemini-2.5-flash">
                 Gemini 2.5 Flash (Recomendado — rápido e preciso)
@@ -110,7 +167,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </div>
 
           {/* Toggles */}
-          <div className="space-y-3 pt-1">
+          <div className="space-y-2.5 pt-1">
             <label className="flex items-center justify-between gap-3 p-3 rounded-xl bg-zinc-950/70 border border-zinc-800 cursor-pointer">
               <div>
                 <div className="text-xs font-semibold text-zinc-100">

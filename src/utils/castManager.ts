@@ -1,8 +1,13 @@
 import type {
   AnalyzedPage,
   CharacterVoiceConfig,
+  TtsEngine,
   VoiceArchetype,
 } from '../types';
+import {
+  ARCHETYPE_VOICE_BY_ENGINE,
+  resolveVoiceOption,
+} from '../data/voiceCatalog';
 
 const PALETTE = [
   '#f59e0b',
@@ -17,61 +22,81 @@ const PALETTE = [
   '#84cc16',
 ];
 
-const ARCHETYPE_DEFAULTS: Record<
-  VoiceArchetype,
-  Array<{ voiceId: string; pitch: string; rate: string }>
-> = {
-  narrator: [
-    { voiceId: 'en-US-AndrewMultilingualNeural', pitch: '-4Hz', rate: '-4%' },
-    { voiceId: 'pt-BR-AntonioNeural', pitch: '-6Hz', rate: '-4%' },
-  ],
-  elder_male: [
-    { voiceId: 'pt-BR-AntonioNeural', pitch: '-16Hz', rate: '-7%' },
-    { voiceId: 'en-US-BrianMultilingualNeural', pitch: '-12Hz', rate: '-7%' },
-    { voiceId: 'pt-PT-DuarteNeural', pitch: '-10Hz', rate: '-6%' },
-  ],
-  hero_male: [
-    { voiceId: 'pt-BR-AntonioNeural', pitch: '-3Hz', rate: '+2%' },
-    { voiceId: 'en-US-AndrewMultilingualNeural', pitch: '+0Hz', rate: '+1%' },
-    { voiceId: 'en-US-BrianMultilingualNeural', pitch: '-4Hz', rate: '+0%' },
-  ],
-  deep_male: [
-    { voiceId: 'en-US-BrianMultilingualNeural', pitch: '-16Hz', rate: '-6%' },
-    { voiceId: 'pt-BR-AntonioNeural', pitch: '-18Hz', rate: '-5%' },
-  ],
-  villain_male: [
-    { voiceId: 'pt-PT-DuarteNeural', pitch: '-2Hz', rate: '-1%' },
-    { voiceId: 'en-US-BrianMultilingualNeural', pitch: '-8Hz', rate: '-2%' },
-    { voiceId: 'pt-BR-AntonioNeural', pitch: '-10Hz', rate: '+0%' },
-  ],
-  sarcastic_male: [
-    { voiceId: 'pt-BR-AntonioNeural', pitch: '+9Hz', rate: '+5%' },
-    { voiceId: 'en-US-AndrewMultilingualNeural', pitch: '+6Hz', rate: '+4%' },
-  ],
-  young_male: [
-    { voiceId: 'pt-BR-AntonioNeural', pitch: '+13Hz', rate: '+6%' },
-    { voiceId: 'en-US-AndrewMultilingualNeural', pitch: '+10Hz', rate: '+5%' },
-  ],
-  female_strong: [
-    { voiceId: 'pt-BR-ThalitaMultilingualNeural', pitch: '-2Hz', rate: '-1%' },
-    { voiceId: 'pt-BR-FranciscaNeural', pitch: '-3Hz', rate: '+0%' },
-    { voiceId: 'pt-PT-RaquelNeural', pitch: '-1Hz', rate: '-2%' },
-  ],
-  female_warm: [
-    { voiceId: 'pt-BR-FranciscaNeural', pitch: '+2Hz', rate: '+0%' },
-    { voiceId: 'pt-BR-ThalitaMultilingualNeural', pitch: '+3Hz', rate: '+1%' },
-    { voiceId: 'en-US-AvaMultilingualNeural', pitch: '+1Hz', rate: '+0%' },
-  ],
+export const ARCHETYPE_LABELS: Record<VoiceArchetype, string> = {
+  narrator: 'Narrador Épico',
+  hero_male: 'Herói / Guerreiro',
+  elder_male: 'Rei Ancião / Mentor',
+  sarcastic_male: 'Irônico / Gênio / Trapaceiro',
+  deep_male: 'Titã / Monstro / Gigante',
+  villain_male: 'Vilão Sombrio',
+  young_male: 'Jovem Herói',
+  female_strong: 'Guerreira / Rainha',
+  female_warm: 'Heroína Expressiva',
 };
+
+export function buildCharacterForArchetype(
+  speaker: string,
+  archetype: VoiceArchetype,
+  engine: TtsEngine,
+  colorIndex: number,
+  usedVoiceIds: Set<string> = new Set(),
+): CharacterVoiceConfig {
+  const candidates =
+    ARCHETYPE_VOICE_BY_ENGINE[engine][archetype] ||
+    ARCHETYPE_VOICE_BY_ENGINE[engine].hero_male;
+
+  const chosenId =
+    candidates.find((id) => !usedVoiceIds.has(id)) ||
+    candidates[colorIndex % candidates.length];
+
+  usedVoiceIds.add(chosenId);
+  const opt = resolveVoiceOption(chosenId);
+
+  return {
+    speaker,
+    voiceId: opt.id,
+    engine: opt.engine,
+    pitch: opt.defaultPitch,
+    rate: opt.defaultRate,
+    fx: opt.defaultFx || 'none',
+    actingPrompt: opt.actingHint || '',
+    color: PALETTE[colorIndex % PALETTE.length],
+    archetype,
+  };
+}
+
+/** Default starter cast when uploading any new PDF so Elenco is never empty! */
+export function createStarterCast(
+  engine: TtsEngine = 'edge',
+): Record<string, CharacterVoiceConfig> {
+  const used = new Set<string>();
+  return {
+    Narrador: buildCharacterForArchetype('Narrador', 'narrator', engine, 0, used),
+    'Herói Principal': buildCharacterForArchetype(
+      'Herói Principal',
+      'hero_male',
+      engine,
+      1,
+      used,
+    ),
+  };
+}
 
 export function mergeCastFromPage(
   currentCast: Record<string, CharacterVoiceConfig>,
   page: AnalyzedPage,
+  preferredEngine: TtsEngine = 'edge',
 ): Record<string, CharacterVoiceConfig> {
   const nextCast = { ...currentCast };
-  const usedSignatures = new Set(
-    Object.values(nextCast).map((c) => `${c.voiceId}|${c.pitch}`),
-  );
+  // Remove unused placeholder 'Herói Principal' once real characters arrive
+  if (
+    nextCast['Herói Principal'] &&
+    page.panels.some((p) => p.items.some((i) => i.speaker !== 'Narrador'))
+  ) {
+    delete nextCast['Herói Principal'];
+  }
+
+  const usedVoiceIds = new Set(Object.values(nextCast).map((c) => c.voiceId));
 
   for (const panel of page.panels) {
     for (const item of panel.items) {
@@ -82,33 +107,42 @@ export function mergeCastFromPage(
         item.voiceArchetype ||
         (item.type === 'narration' || item.type === 'title' ? 'narrator' : 'hero_male');
 
-      const candidates = ARCHETYPE_DEFAULTS[archetype] || ARCHETYPE_DEFAULTS.hero_male;
-      let chosen = candidates.find((c) => !usedSignatures.has(`${c.voiceId}|${c.pitch}`));
-
-      if (!chosen) {
-        const base = candidates[Object.keys(nextCast).length % candidates.length];
-        const offset = ((Object.keys(nextCast).length % 5) - 2) * 4;
-        const basePitchNum = parseInt(base.pitch.replace('Hz', ''), 10) || 0;
-        const adjustedPitch = Math.max(-24, Math.min(20, basePitchNum + offset));
-        chosen = {
-          voiceId: base.voiceId,
-          pitch: `${adjustedPitch >= 0 ? '+' : ''}${adjustedPitch}Hz`,
-          rate: base.rate,
-        };
-      }
-
-      usedSignatures.add(`${chosen.voiceId}|${chosen.pitch}`);
-      const color = PALETTE[Object.keys(nextCast).length % PALETTE.length];
-
-      nextCast[speaker] = {
+      nextCast[speaker] = buildCharacterForArchetype(
         speaker,
-        voiceId: chosen.voiceId,
-        pitch: chosen.pitch,
-        rate: chosen.rate,
-        color,
         archetype,
-      };
+        preferredEngine,
+        Object.keys(nextCast).length,
+        usedVoiceIds,
+      );
     }
+  }
+
+  return nextCast;
+}
+
+/** Remaps all characters in the cast to a target TTS engine while preserving FX, colors & acting hints */
+export function switchCastEngine(
+  currentCast: Record<string, CharacterVoiceConfig>,
+  targetEngine: TtsEngine,
+): Record<string, CharacterVoiceConfig> {
+  const nextCast: Record<string, CharacterVoiceConfig> = {};
+  const used = new Set<string>();
+  let idx = 0;
+
+  for (const [speaker, cfg] of Object.entries(currentCast)) {
+    const remapped = buildCharacterForArchetype(
+      speaker,
+      cfg.archetype || 'hero_male',
+      targetEngine,
+      idx++,
+      used,
+    );
+    nextCast[speaker] = {
+      ...remapped,
+      color: cfg.color,
+      fx: cfg.fx && cfg.fx !== 'none' ? cfg.fx : remapped.fx,
+      actingPrompt: cfg.actingPrompt || remapped.actingPrompt,
+    };
   }
 
   return nextCast;

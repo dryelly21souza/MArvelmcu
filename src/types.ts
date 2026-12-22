@@ -25,6 +25,10 @@ export type VoiceArchetype =
   | 'female_warm'
   | 'narrator';
 
+export type TtsEngine = 'edge' | 'gemini' | 'elevenlabs';
+
+export type AudioFxPreset = 'none' | 'helmet' | 'god_echo' | 'monster' | 'cosmic';
+
 export interface SpeechItem {
   id: string;
   type: SpeechItemType;
@@ -44,7 +48,7 @@ export interface ComicPanel {
   order: number;
   /** Normalized [ymin, xmin, ymax, xmax] 0..1000 around the panel */
   box: BoundingBox;
-  /** Short scene description for UI reference (not read aloud unless desired) */
+  /** Short scene description for UI reference */
   sceneNote: string;
   items: SpeechItem[];
 }
@@ -60,19 +64,28 @@ export interface AnalyzedPage {
 
 export interface VoiceOption {
   id: string;
+  engine: TtsEngine;
+  /** Underlying provider voice identifier (e.g. pt-BR-AntonioNeural, Charon, pNInz6obpgDQGcFmaJgB) */
+  providerVoice: string;
   name: string;
   gender: 'male' | 'female';
   description: string;
   defaultPitch: string;
   defaultRate: string;
+  defaultFx?: AudioFxPreset;
+  actingHint?: string;
 }
 
 export interface CharacterVoiceConfig {
   speaker: string;
+  /** VoiceOption.id or raw providerVoice */
   voiceId: string;
+  engine?: TtsEngine;
   pitch: string; // e.g. "-8Hz", "+0Hz", "+6Hz"
   rate: string;  // e.g. "-5%", "+0%", "+8%"
-  color: string; // Tailwind hex/accent for character badge
+  fx?: AudioFxPreset;
+  actingPrompt?: string;
+  color: string;
   archetype: VoiceArchetype;
 }
 
