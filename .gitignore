@@ -10,6 +10,9 @@ build/
 .next/
 out/
 
+# Local runtime caches (audio & comic scripts)
+server/cache/
+
 # Environment & secrets
 .env
 .env.local
