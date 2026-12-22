@@ -161,29 +161,40 @@ export async function analyzeComicPage(input: AnalyzePageInput): Promise<Analyze
     'Retorne o JSON estrito com todos os quadrinhos na ordem ocidental e cada balão transcrito literalmente em português natural para narração fluida.',
   );
 
-  const response = await ai.models.generateContent({
-    model: modelName,
-    contents: [
-      {
-        role: 'user',
-        parts: [
-          {
-            inlineData: {
-              mimeType: input.mimeType || 'image/jpeg',
-              data: input.imageBase64,
+  let response;
+  try {
+    response = await ai.models.generateContent({
+      model: modelName,
+      contents: [
+        {
+          role: 'user',
+          parts: [
+            {
+              inlineData: {
+                mimeType: input.mimeType || 'image/jpeg',
+                data: input.imageBase64,
+              },
             },
-          },
-          { text: contextParts.join('\n') },
-        ],
+            { text: contextParts.join('\n') },
+          ],
+        },
+      ],
+      config: {
+        systemInstruction: SYSTEM_INSTRUCTION,
+        responseMimeType: 'application/json',
+        responseSchema: RESPONSE_SCHEMA,
+        temperature: 0.15,
       },
-    ],
-    config: {
-      systemInstruction: SYSTEM_INSTRUCTION,
-      responseMimeType: 'application/json',
-      responseSchema: RESPONSE_SCHEMA,
-      temperature: 0.15,
-    },
-  });
+    });
+  } catch (err) {
+    const raw = err instanceof Error ? err.message : String(err);
+    if (/429|RESOURCE_EXHAUSTED|quota/i.test(raw)) {
+      throw new Error(
+        'Limite temporário da cota gratuita do Gemini atingido. Aguarde ~1 minuto e clique em tentar novamente.',
+      );
+    }
+    throw err;
+  }
 
   const rawText = response.text;
   if (!rawText) {

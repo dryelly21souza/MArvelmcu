@@ -445,7 +445,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               {preferredEngine === 'edge' &&
                 '100% gratuito e imediato, com perfis de dublagem + filtros de estúdio.'}
               {preferredEngine === 'gemini' &&
-                'Usa sua Gemini API Key para atuar com emoção real de cinema (grito, sussurro, ironia).'}
+                'Atuação IA (o plano gratuito do Google limita o áudio Gemini a 10 falas/dia; após isso continua automático no Gratuito HD).'}
               {preferredEngine === 'elevenlabs' &&
                 'Qualidade estúdio ElevenLabs Multilingual v2 (configure sua chave em IA & Config).'}
             </p>

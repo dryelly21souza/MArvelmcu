@@ -125,6 +125,9 @@ app.post('/api/tts', async (req, res) => {
 
     res.setHeader('Content-Type', result.contentType);
     res.setHeader('X-Engine-Used', result.engineUsed);
+    if (result.fallbackReason) {
+      res.setHeader('X-Fallback-Reason', result.fallbackReason);
+    }
     return res.send(result.buffer);
   } catch (err) {
     console.error('[TTS Error]', err);

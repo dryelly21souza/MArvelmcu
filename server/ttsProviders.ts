@@ -25,6 +25,7 @@ export interface TtsSynthesizeResult {
   buffer: Buffer;
   contentType: string;
   engineUsed: TtsEngine;
+  fallbackReason?: string;
 }
 
 const EMOTION_DIRECTIONS_PT: Record<EmotionType, string> = {
@@ -229,68 +230,112 @@ export async function synthesizeMultiEngine(
   const geminiKey = (params.geminiApiKey || process.env.GEMINI_API_KEY || '').trim();
   const elevenKey = (params.elevenLabsApiKey || process.env.ELEVENLABS_API_KEY || '').trim();
 
-  // 1. Try Gemini Acting TTS
+  // Helper to run Edge Neural TTS with archetype-matched voice & prosody
+  const runEdgeFallback = async (fallbackReason?: string): Promise<TtsSynthesizeResult> => {
+    // Pick best matching Edge profile if coming from a Gemini/ElevenLabs voice
+    let edgeVoice = 'pt-BR-AntonioNeural';
+    let basePitch = params.pitch || '+0Hz';
+    let baseRate = params.rate || '+0%';
+
+    if (catalogMatch?.engine === 'edge') {
+      edgeVoice = catalogMatch.providerVoice;
+      basePitch = params.pitch || catalogMatch.defaultPitch;
+      baseRate = params.rate || catalogMatch.defaultRate;
+    } else if (catalogMatch?.gender === 'female') {
+      edgeVoice = 'pt-BR-ThalitaMultilingualNeural';
+      basePitch = '-2Hz';
+    } else if (providerVoice === 'Charon') {
+      edgeVoice = 'pt-BR-AntonioNeural';
+      basePitch = '-16Hz';
+      baseRate = '-7%';
+    } else if (providerVoice === 'Algenib') {
+      edgeVoice = 'en-US-BrianMultilingualNeural';
+      basePitch = '-18Hz';
+      baseRate = '-7%';
+    } else if (providerVoice === 'Enceladus') {
+      edgeVoice = 'pt-PT-DuarteNeural';
+      basePitch = '-2Hz';
+    } else if (providerVoice === 'Puck') {
+      edgeVoice = 'pt-BR-AntonioNeural';
+      basePitch = '+8Hz';
+      baseRate = '+5%';
+    } else if (providerVoice === 'Iapetus' || providerVoice === 'Orus') {
+      edgeVoice = 'en-US-AndrewMultilingualNeural';
+      basePitch = '-3Hz';
+    }
+
+    const prosody = computeProsody(basePitch, baseRate, emotion, speed);
+    let audioBuffer: Buffer;
+    try {
+      audioBuffer = await synthesizeEdgeTts(cleanText, edgeVoice, prosody.pitch, prosody.rate);
+    } catch (firstErr) {
+      console.error('[Edge TTS] Fallback to pt-BR-AntonioNeural:', firstErr);
+      audioBuffer = await synthesizeEdgeTts(
+        cleanText,
+        'pt-BR-AntonioNeural',
+        prosody.pitch,
+        prosody.rate,
+      );
+    }
+
+    return {
+      buffer: audioBuffer,
+      contentType: 'audio/mpeg',
+      engineUsed: 'edge',
+      fallbackReason,
+    };
+  };
+
+  // 1. Try Gemini Acting TTS (with automatic fallback to Edge HD on 429 Quota Exceeded!)
   if (engine === 'gemini') {
     if (!geminiKey) {
-      throw new Error(
-        'Para usar as vozes Gemini com atuação IA, adicione sua Gemini API Key em "IA & Config" (ou troque o motor para Edge Neural Gratuito).',
-      );
+      return runEdgeFallback('missing_gemini_key');
     }
-    const res = await synthesizeGeminiTts({
-      text: cleanText,
-      providerVoice,
-      emotion,
-      speaker: params.speaker,
-      actingPrompt: params.actingPrompt || catalogMatch?.actingHint,
-      apiKey: geminiKey,
-    });
-    return { ...res, engineUsed: 'gemini' };
+    try {
+      const res = await synthesizeGeminiTts({
+        text: cleanText,
+        providerVoice,
+        emotion,
+        speaker: params.speaker,
+        actingPrompt: params.actingPrompt || catalogMatch?.actingHint,
+        apiKey: geminiKey,
+      });
+      return { ...res, engineUsed: 'gemini' };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (/429|RESOURCE_EXHAUSTED|quota/i.test(msg)) {
+        console.warn('[Gemini TTS] Free tier quota reached — falling back to Edge HD');
+        return runEdgeFallback('gemini_quota');
+      }
+      throw new Error('Falha no Gemini TTS. Verifique sua chave ou use o modo Gratuito HD.');
+    }
   }
 
-  // 2. Try ElevenLabs Studio TTS
+  // 2. Try ElevenLabs Studio TTS (with automatic fallback to Edge HD on quota error)
   if (engine === 'elevenlabs') {
     if (!elevenKey) {
-      throw new Error(
-        'Para usar vozes da ElevenLabs, adicione sua ElevenLabs API Key em "IA & Config" (ou troque o motor para Edge Neural Gratuito / Gemini IA).',
-      );
+      return runEdgeFallback('missing_elevenlabs_key');
     }
-    const res = await synthesizeElevenLabsTts({
-      text: cleanText,
-      providerVoice,
-      emotion,
-      apiKey: elevenKey,
-    });
-    return { ...res, engineUsed: 'elevenlabs' };
+    try {
+      const res = await synthesizeElevenLabsTts({
+        text: cleanText,
+        providerVoice,
+        emotion,
+        apiKey: elevenKey,
+      });
+      return { ...res, engineUsed: 'elevenlabs' };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (/quota|429|401|limit/i.test(msg)) {
+        console.warn('[ElevenLabs] Quota/auth issue — falling back to Edge HD');
+        return runEdgeFallback('elevenlabs_quota');
+      }
+      throw new Error('Falha na ElevenLabs. Verifique sua chave ou use o modo Gratuito HD.');
+    }
   }
 
-  // 3. Edge Neural TTS (Free)
-  const basePitch = params.pitch || catalogMatch?.defaultPitch || '+0Hz';
-  const baseRate = params.rate || catalogMatch?.defaultRate || '+0%';
-  const prosody = computeProsody(basePitch, baseRate, emotion, speed);
-
-  let audioBuffer: Buffer;
-  try {
-    audioBuffer = await synthesizeEdgeTts(
-      cleanText,
-      providerVoice,
-      prosody.pitch,
-      prosody.rate,
-    );
-  } catch (firstErr) {
-    console.error('[Edge TTS] Fallback to pt-BR-AntonioNeural:', firstErr);
-    audioBuffer = await synthesizeEdgeTts(
-      cleanText,
-      'pt-BR-AntonioNeural',
-      prosody.pitch,
-      prosody.rate,
-    );
-  }
-
-  return {
-    buffer: audioBuffer,
-    contentType: 'audio/mpeg',
-    engineUsed: 'edge',
-  };
+  // 3. Edge Neural TTS (Free & Unlimited)
+  return runEdgeFallback();
 }
 
 export async function fetchElevenLabsAccountVoices(apiKey: string): Promise<VoiceOption[]> {

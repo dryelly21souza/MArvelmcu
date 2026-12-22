@@ -159,6 +159,26 @@ export default function App() {
     localStorage.setItem(STORAGE_ENGINE, preferredEngine);
   }, [preferredEngine]);
 
+  // Listen for transparent TTS quota fallbacks so playback never crashes!
+  useEffect(() => {
+    audioEngine.setFallbackListener((reason) => {
+      if (reason === 'gemini_quota') {
+        showToast(
+          'Limite gratuito do Gemini TTS (10 falas/dia) atingido — continuando automaticamente no Gratuito HD sem parar!',
+        );
+        setPreferredEngine('edge');
+        setCast((prev) => switchCastEngine(prev, 'edge'));
+      } else if (reason === 'elevenlabs_quota') {
+        showToast(
+          'Cota da ElevenLabs atingida — continuando automaticamente no Gratuito HD!',
+        );
+        setPreferredEngine('edge');
+        setCast((prev) => switchCastEngine(prev, 'edge'));
+      }
+    });
+    return () => audioEngine.setFallbackListener(null);
+  }, [showToast]);
+
   // Fetch backend health
   useEffect(() => {
     fetch('/api/health')

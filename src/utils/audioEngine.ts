@@ -42,6 +42,12 @@ class ComicAudioEngine {
   private audioCtx: AudioContext | null = null;
   private pauseTimer: number | null = null;
   private activeToken = 0;
+  private onFallbackCallback: ((reason: string) => void) | null = null;
+  private notifiedReasons = new Set<string>();
+
+  setFallbackListener(cb: ((reason: string) => void) | null) {
+    this.onFallbackCallback = cb;
+  }
 
   private getAudioContext(): AudioContext {
     if (!this.audioCtx || this.audioCtx.state === 'closed') {
@@ -119,6 +125,12 @@ class ComicAudioEngine {
       if (!resp.ok) {
         const errData = await resp.json().catch(() => ({}));
         throw new Error(errData.error || `Falha no TTS (${resp.status})`);
+      }
+
+      const fallbackReason = resp.headers.get('X-Fallback-Reason');
+      if (fallbackReason && !this.notifiedReasons.has(fallbackReason)) {
+        this.notifiedReasons.add(fallbackReason);
+        this.onFallbackCallback?.(fallbackReason);
       }
 
       const blob = await resp.blob();
@@ -409,6 +421,12 @@ class ComicAudioEngine {
       if (!resp.ok) {
         const errData = await resp.json().catch(() => ({}));
         throw new Error(errData.error || `Falha ao testar voz (${resp.status})`);
+      }
+
+      const fallbackReason = resp.headers.get('X-Fallback-Reason');
+      if (fallbackReason && !this.notifiedReasons.has(fallbackReason)) {
+        this.notifiedReasons.add(fallbackReason);
+        this.onFallbackCallback?.(fallbackReason);
       }
 
       const blob = await resp.blob();
