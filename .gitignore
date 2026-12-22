@@ -12,6 +12,7 @@ out/
 
 # Local runtime caches (audio & comic scripts)
 server/cache/
+.vercel/
 
 # Environment & secrets
 .env

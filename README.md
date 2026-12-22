@@ -14,6 +14,7 @@ Software para subir HQs ocidentais em PDF e narrar a história **quadrinho por q
 ## Infraestrutura conectada
 
 - **GitHub:** https://github.com/dryelly21souza/MArvelmcu
+- **Vercel (Produção):** https://marvelmcu-ecru.vercel.app (`marvelmcu`, deploy automático na branch `main`)
 - **Supabase:** `MArvelmcu` (`butrvhcqhmvkdozryblv`, região `us-west-2`, PostgreSQL 17)
 - **Dashboard Supabase:** https://supabase.com/dashboard/project/butrvhcqhmvkdozryblv
 
